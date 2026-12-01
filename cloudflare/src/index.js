@@ -260,6 +260,23 @@ async function githubWatchdog(env, alerts, now) {
   await env.WATCH_STATE.put("watchdog:github", JSON.stringify({problem, reason, checked_at: now}));
 }
 
+// The edge runtime reads HTML. It cannot certify PDF extraction or legal review.
+export function classifyCoverage({indexOk}) {
+  return indexOk ? "DETECTOR_ONLY" : "DEGRADED";
+}
+export function permitsDirectAlert(sourceId) {
+  return !sourceId.startsWith("sv_");
+}
+export function detectorReceipt(at, sourceResults, previous = {}) {
+  const indexOk = sourceResults.length > 0 && sourceResults.every(x => x.ok === true);
+  return {
+    at, role: "DETECTOR", coverage: classifyCoverage({indexOk}),
+    legal_review_verified: false, last_attempt: at,
+    last_success: indexOk ? at : (previous.last_success || null),
+    source_failures: sourceResults.filter(x => !x.ok).length
+  };
+}
+
 async function run(env) {
   const alerts = [];
   const now = new Date().toISOString();
@@ -289,7 +306,7 @@ async function run(env) {
       if (Array.isArray(old.sigs)) {
         const prev = new Set(old.sigs);
         const addedEntries = entries.filter((entry) => !prev.has(entry.sig));
-        if (addedEntries.length) {
+        if (addedEntries.length && permitsDirectAlert(source.id)) {
           const pterms = priorityTerms(env);
           const priority = pterms.length > 0 && addedEntries.some((entry) => anyMatch(entry.chunk, pterms));
           const sample = addedEntries
@@ -303,7 +320,7 @@ async function run(env) {
         }
       }
 
-      if ((old.failures || 0) >= 3) {
+      if ((old.failures || 0) >= 3 && permitsDirectAlert(source.id)) {
         alerts.push([`[CF] RECUPERADO — ${source.label}`, `✅ A fonte voltou a responder.\n${source.url}`]);
       }
 
@@ -326,7 +343,7 @@ async function run(env) {
         label: source.label,
         url: source.url
       }));
-      if (failures === 3 && (old.failures || 0) < 3) {
+      if (failures === 3 && (old.failures || 0) < 3 && permitsDirectAlert(source.id)) {
         alerts.push([
           `[CF] FONTE INDISPONÍVEL — ${source.label}`,
           `⚠️ Fonte falhou 3 verificações seguidas.\n${String(err)}\n${source.url}`
@@ -338,7 +355,9 @@ async function run(env) {
   }));
 
   await githubWatchdog(env, alerts, now);
-  await env.WATCH_STATE.put("heartbeat:cloudflare", JSON.stringify({at: now}));
+  const previousReceipt = await env.WATCH_STATE.get("heartbeat:cloudflare", "json") || {};
+  const receipt = detectorReceipt(now, sourceResults, previousReceipt);
+  await env.WATCH_STATE.put("heartbeat:cloudflare", JSON.stringify(receipt));
 
   for (const [subject, text] of alerts.slice(0, 12)) {
     await notify(env, subject, text);
@@ -346,7 +365,8 @@ async function run(env) {
   await maybeDailyHealth(env, sourceResults);
 
   return {
-    ok: true,
+    ok: receipt.coverage === "DETECTOR_ONLY",
+    role: receipt.role, coverage: receipt.coverage, legal_review_verified: false,
     checked: SOURCES.length,
     source_failures: sourceResults.filter((x) => !x.ok).length,
     alerts: alerts.length,
@@ -367,7 +387,9 @@ export default {
       const gh = await env.WATCH_STATE.get("heartbeat:github", "json");
       const wd = await env.WATCH_STATE.get("watchdog:github", "json");
       return Response.json({
-        ok: true,
+        ok: cf?.coverage === "DETECTOR_ONLY" && Number.isFinite(Date.parse(cf.last_success)) && Date.now() - Date.parse(cf.last_success) >= 0 && Date.now() - Date.parse(cf.last_success) <= 40 * 60000,
+        role: "DETECTOR", coverage: cf?.coverage || "UNVERIFIED", legal_review_verified: false,
+        last_attempt: cf?.last_attempt || null, last_success: cf?.last_success || null,
         service: "concursos-watch-cloudflare",
         last_cloudflare_run: cf?.at || null,
         last_github_heartbeat: gh?.at || null,
