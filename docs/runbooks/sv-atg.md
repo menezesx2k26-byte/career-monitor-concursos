@@ -1,0 +1,6 @@
+# SV ATG execution ledger and runbook
+Baseline: PR 200, original implementation SHA 9e986f0, plan/spec head f30374d. Fresh baseline: 10 tests and self-test pass. Automation peek records 692 Extra textual review, 706 Extra publication/extraction and 86th general rank. Treat these as reported historical evidence until artifact reconciliation. Worker cron documented; deployed URL and binding not verified. GitHub Actions not active scheduler. No live state or identifiers in this repository.
+
+Ruling: use isolated downloaded commit archive in Composio for tests; connector publication to existing draft PR, not shared main. Skill shell scripts unavailable there; record actual command receipts manually. Runtime credentials and production are not touched. Private ledger store binding remains to verify.
+Ruling: legacy claims imported as reported evidence only; avoids certification without primary proof, may require re-review.
+T1 targeted and full suite executed; ledger CAS and gap tests passed.
