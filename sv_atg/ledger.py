@@ -89,6 +89,24 @@ def select_pending(ledger:dict,now:str,budget:int=12)->list[str]:
         if budget==1:ledger["queue_turn"]="recent" if reserve else "history"
         if reserve:selected.append(min(historical,key=lambda x:(x[1]["edition"],x[1].get("attempts",0),x[0]))[0])
     rest=sorted(pending,key=lambda x:(-x[1].get("attempts",0),x[1].get("edition") is None,x[1].get("edition") or 0,x[1].get("first_seen","")),reverse=True)
+    # Reserve a rotating recent lane even when old legal review is blocked.
+    # The third turn preserves fairness for the rest of the queue.
+    if len(selected)<budget and pending:
+        turn=ledger.get("recent_lane",0)%3
+        ledger["recent_lane"]=(turn+1)%3
+        remaining=[(u,d) for u,d in pending if u not in selected]
+        months={name:i+1 for i,name in enumerate(("janeiro","fevereiro","marco","abril","maio","junho","julho","agosto","setembro","outubro","novembro","dezembro"))}
+        def call_date(u):
+            m=re.search(r"-de-([a-z]+)-de-(\d{4})\.pdf$",u)
+            if "/convocacoes/" not in u or not m or m[1] not in months:return (0,0)
+            return (int(m[2]),months[m[1]])
+        if turn==0:
+            candidates=[(u,d) for u,d in remaining if isinstance(d.get("edition"),int)]
+            if candidates:selected.append(max(candidates,key=lambda x:(x[1]["edition"],-x[1].get("attempts",0),x[0]))[0])
+        elif turn==1:
+            candidates=[(u,d) for u,d in remaining if call_date(u)!=(0,0)]
+            if candidates:selected.append(max(candidates,key=lambda x:(call_date(x[0]),-x[1].get("attempts",0),x[0]))[0])
+    if len(selected)>=budget:return selected[:budget]
     for u,_ in rest:
         if u not in selected:selected.append(u)
         if len(selected)>=budget:break
