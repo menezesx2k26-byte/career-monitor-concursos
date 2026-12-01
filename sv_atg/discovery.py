@@ -8,7 +8,7 @@ CONTEST=BASE+"/institucional/concursos/concurso-no-02-2026"
 CALLS=BASE+"/institucional/concursos/convocacoes/convocacao-concursos-de-2026"
 IBAM="https://www.ibamsp-concursos.org.br/informacoes/134/"
 CLASSIFICATION=CONTEST+"/23-edital-de-divulgacao-da-classificacao-final-cp-02-2026.pdf"
-HOSTS={"www.saovicente.sp.gov.br","saovicente.sp.gov.br","www.ibamsp-concursos.org.br","ibamsp-concursos.org.br","anexos-r2.selecao.net.br"}
+HOSTS={"www.saovicente.sp.gov.br","saovicente.sp.gov.br","www.ibamsp-concursos.org.br","ibamsp-concursos.org.br","anexos-r2.selecao.net.br","anexos.cdn.selecao.net.br"}
 def allowed(url):
     p=urlsplit(url)
     return p.scheme=="https" and p.hostname in HOSTS and not p.username and not p.password and p.port in (None,443)
@@ -24,9 +24,14 @@ def discover_links(html: str,page_url: str)->list[dict]:
         raw=urljoin(page_url,a["href"])
         if not allowed(raw):continue
         url=canonical_pdf_url(raw);path=urlsplit(url).path
-        if not path.lower().endswith(".pdf"):continue
-        m=re.search(r"bom-edicao-(\d+)(?:-([a-z]+(?:-\d+)?))?-versaoimpressao\.pdf$",path,re.I)
-        found[url]={"url":url,"title":a.get_text(" ",strip=True),"source":page_url,"edition":int(m[1]) if m else None,"variant":(m[2] or "") if m else ""}
+        title=a.get_text(" ",strip=True)
+        landing=re.search(r"/transparencia/bom/boletim-oficial-do-municipio-edicao-(\d+)(?:-(extra(?:-\d+)?|suplementar))?",path,re.I)
+        if not path.lower().endswith(".pdf"):
+            if landing:
+                found[url]={"url":url,"title":title,"source":page_url,"edition":int(landing[1]),"variant":landing[2] or "","document_kind":"landing"}
+            continue
+        m=re.search(r"bom-edicao-(\d+)(?:-([a-z]+(?:-\d+)?|\d+))?-versaoimpressao(?:-\d+)?\.pdf$",path,re.I)
+        found[url]={"url":url,"title":a.get_text(" ",strip=True),"source":page_url,"edition":int(m[1]) if m else None,"variant":(m[2] or "") if m else "","document_kind":"pdf"}
     return list(found.values())
 def discover_pagination(html,page_url):
     found=set()
