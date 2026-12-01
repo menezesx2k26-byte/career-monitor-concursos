@@ -4,3 +4,5 @@ Baseline: PR 200, original implementation SHA 9e986f0, plan/spec head f30374d. F
 Ruling: use isolated downloaded commit archive in Composio for tests; connector publication to existing draft PR, not shared main. Skill shell scripts unavailable there; record actual command receipts manually. Runtime credentials and production are not touched. Private ledger store binding remains to verify.
 Ruling: legacy claims imported as reported evidence only; avoids certification without primary proof, may require re-review.
 T1 targeted and full suite executed; ledger CAS and gap tests passed.
+T2: discovery tests RED missing module, GREEN suite; official allowlist, canonical PDF URLs and numbered variants. Pagination adapter bounds belong to T6.
+T3: structured per-page extraction RED/GREEN; live known PDFs checked. Text not legal certification.
