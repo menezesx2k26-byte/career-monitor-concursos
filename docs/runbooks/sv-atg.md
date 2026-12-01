@@ -6,3 +6,4 @@ Ruling: legacy claims imported as reported evidence only; avoids certification w
 T1 targeted and full suite executed; ledger CAS and gap tests passed.
 T2: discovery tests RED missing module, GREEN suite; official allowlist, canonical PDF URLs and numbered variants. Pagination adapter bounds belong to T6.
 T3: structured per-page extraction RED/GREEN; live known PDFs checked. Text not legal certification.
+T4: persistent pending queue, overflow/restart, retry, earliest slot, new hash and late-variant reopening tested. Recheck policy belongs to runtime; no automatic certification.
