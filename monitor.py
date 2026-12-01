@@ -180,7 +180,7 @@ def is_document(url: str) -> bool:
 def pdf_text(data: bytes) -> str:
     reader = PdfReader(io.BytesIO(data))
     chunks = []
-    for page in reader.pages[:120]:
+    for page in reader.pages:
         try:
             chunks.append(page.extract_text() or "")
         except Exception:
@@ -228,6 +228,8 @@ def document_result(text: str, source: dict[str, Any]) -> tuple[bool, bool, str]
 
 
 def inspect_document(url: str, source: dict[str, Any]) -> tuple[bool, bool, bool, str]:
+    if url.casefold().endswith(".pdf/view"):
+        url = url[:-5]
     r = fetch(url, binary=True)
     ctype = (r.headers.get("content-type") or "").casefold()
     unreadable = False

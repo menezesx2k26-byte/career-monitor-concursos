@@ -260,6 +260,39 @@ async function githubWatchdog(env, alerts, now) {
   await env.WATCH_STATE.put("watchdog:github", JSON.stringify({problem, reason, checked_at: now}));
 }
 
+// The edge runtime reads HTML. It cannot certify PDF extraction or legal review.
+export function classifyCoverage({indexOk}) {
+  return indexOk ? "DETECTOR_ONLY" : "DEGRADED";
+}
+export function usableIndex(html) {
+  const text=String(html || "");
+  return text.trim().length > 30 && !/access denied|verify you are human|captcha challenge|just a moment\.\.\./i.test(text);
+}
+export function candidateHrefs(html,base) {
+  const out=new Set();
+  for (const m of String(html).matchAll(/href\s*=\s*["']([^"']+)["']/gi)) {
+    try {
+      const u=new URL(m[1],base);
+      if (u.protocol!=="https:" || u.username || u.password || u.search || u.hash) continue;
+      if (!["www.saovicente.sp.gov.br","saovicente.sp.gov.br","anexos-r2.selecao.net.br","anexos.cdn.selecao.net.br"].includes(u.hostname)) continue;
+      if (/\.pdf(?:\/view)?$/i.test(u.pathname) || /\/transparencia\/bom\/boletim-oficial-do-municipio-edicao-\d+/i.test(u.pathname)) out.add(u.href);
+    } catch {}
+  }
+  return [...out].slice(0,200);
+}
+export function permitsDirectAlert(sourceId) {
+  return !sourceId.startsWith("sv_");
+}
+export function detectorReceipt(at, sourceResults, previous = {}) {
+  const indexOk = sourceResults.length > 0 && sourceResults.every(x => x.ok === true);
+  return {
+    at, role: "DETECTOR", coverage: classifyCoverage({indexOk}),
+    legal_review_verified: false, last_attempt: at,
+    last_success: indexOk ? at : (previous.last_success || null),
+    source_failures: sourceResults.filter(x => !x.ok).length
+  };
+}
+
 async function run(env) {
   const alerts = [];
   const now = new Date().toISOString();
@@ -278,6 +311,7 @@ async function run(env) {
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const html = await r.text();
+      if (source.id.startsWith("sv_") && !usableIndex(html)) throw new Error("unusable index");
       const chunks = relevantChunks(source, html, env);
       const entries = [];
       for (const chunk of chunks) {
@@ -289,7 +323,7 @@ async function run(env) {
       if (Array.isArray(old.sigs)) {
         const prev = new Set(old.sigs);
         const addedEntries = entries.filter((entry) => !prev.has(entry.sig));
-        if (addedEntries.length) {
+        if (addedEntries.length && permitsDirectAlert(source.id)) {
           const pterms = priorityTerms(env);
           const priority = pterms.length > 0 && addedEntries.some((entry) => anyMatch(entry.chunk, pterms));
           const sample = addedEntries
@@ -303,7 +337,7 @@ async function run(env) {
         }
       }
 
-      if ((old.failures || 0) >= 3) {
+      if ((old.failures || 0) >= 3 && permitsDirectAlert(source.id)) {
         alerts.push([`[CF] RECUPERADO — ${source.label}`, `✅ A fonte voltou a responder.\n${source.url}`]);
       }
 
@@ -313,7 +347,8 @@ async function run(env) {
         last_ok: now,
         url: source.url,
         label: source.label,
-        chunks: chunks.length
+        chunks: chunks.length,
+        ...(source.id.startsWith("sv_") ? {role: "DETECTOR", candidate_urls: candidateHrefs(html,source.url)} : {})
       }));
       sourceResults.push({id: source.id, ok: true});
       console.log(JSON.stringify({event: "check_ok", source: source.id, chunks: chunks.length}));
@@ -326,7 +361,7 @@ async function run(env) {
         label: source.label,
         url: source.url
       }));
-      if (failures === 3 && (old.failures || 0) < 3) {
+      if (failures === 3 && (old.failures || 0) < 3 && permitsDirectAlert(source.id)) {
         alerts.push([
           `[CF] FONTE INDISPONÍVEL — ${source.label}`,
           `⚠️ Fonte falhou 3 verificações seguidas.\n${String(err)}\n${source.url}`
@@ -338,7 +373,9 @@ async function run(env) {
   }));
 
   await githubWatchdog(env, alerts, now);
-  await env.WATCH_STATE.put("heartbeat:cloudflare", JSON.stringify({at: now}));
+  const previousReceipt = await env.WATCH_STATE.get("heartbeat:cloudflare", "json") || {};
+  const receipt = detectorReceipt(now, sourceResults, previousReceipt);
+  await env.WATCH_STATE.put("heartbeat:cloudflare", JSON.stringify(receipt));
 
   for (const [subject, text] of alerts.slice(0, 12)) {
     await notify(env, subject, text);
@@ -346,7 +383,8 @@ async function run(env) {
   await maybeDailyHealth(env, sourceResults);
 
   return {
-    ok: true,
+    ok: receipt.coverage === "DETECTOR_ONLY",
+    role: receipt.role, coverage: receipt.coverage, legal_review_verified: false,
     checked: SOURCES.length,
     source_failures: sourceResults.filter((x) => !x.ok).length,
     alerts: alerts.length,
@@ -366,8 +404,13 @@ export default {
       const cf = await env.WATCH_STATE.get("heartbeat:cloudflare", "json");
       const gh = await env.WATCH_STATE.get("heartbeat:github", "json");
       const wd = await env.WATCH_STATE.get("watchdog:github", "json");
+      const age=Date.now()-Date.parse(cf?.last_success);
+      const fresh=Number.isFinite(age) && age>=0 && age<=40*60000;
+      const coverage=cf?.coverage==="DETECTOR_ONLY" && !fresh ? "STALE" : (cf?.coverage || "UNVERIFIED");
       return Response.json({
-        ok: true,
+        ok: coverage==="DETECTOR_ONLY" && fresh,
+        role: "DETECTOR", coverage, legal_review_verified: false,
+        last_attempt: cf?.last_attempt || null, last_success: cf?.last_success || null,
         service: "concursos-watch-cloudflare",
         last_cloudflare_run: cf?.at || null,
         last_github_heartbeat: gh?.at || null,
