@@ -34,3 +34,27 @@ def test_http_200_non_pdf_is_pending(tmp_path):
 def test_fresh_no_news(tmp_path):
     r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile},NOW)
     assert r["coverage"]=="VERIFIED_RECENT" and r["persistence"]=="SAVED"
+
+def test_waf_html_is_not_fresh_index(tmp_path):
+    r=run_once(config(),tmp_path/"state.json",{"fetch":lambda u:response(u,"<title>Access denied</title>"),"reconcile":reconcile},NOW)
+    assert r["coverage"]!="VERIFIED_RECENT"
+
+def test_run_receipt_survives_restart(tmp_path):
+    from sv_atg.ledger import load_ledger
+    p=tmp_path/"state.json"
+    r=run_once(config(),p,{"fetch":good,"reconcile":reconcile},NOW)
+    assert load_ledger(p)["last_receipt"]["run_id"]==r["run_id"]
+    assert load_ledger(p)["last_receipt"]["persistence"]=="SAVED"
+
+def test_degraded_runs_policy_persisted(tmp_path):
+    from sv_atg.ledger import load_ledger
+    p=tmp_path/"state.json"
+    def fail(u):raise TimeoutError()
+    for i in range(2):r=run_once(config(),p,{"fetch":fail,"reconcile":reconcile},NOW)
+    assert [a["type"] for a in r["actions"]]==["OPERATIONAL_FAILURE"]
+    assert len(load_ledger(p)["outbox"])==1
+    assert r["dry_run"]
+
+def test_live_mode_without_provider_is_forbidden(tmp_path):
+    r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile},NOW,dry_run=False)
+    assert r["coverage"]=="DEGRADED" and r["persistence"]!="SAVED"
