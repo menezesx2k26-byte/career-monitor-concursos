@@ -24,3 +24,9 @@ def test_corruption(tmp_path):
 def test_no_unanchored_legal_jump():
     d=new_ledger();d["documents"]["x"]={"edition":706,"status":"REVIEWED"}
     assert not advance_checkpoint(d,"review","706")
+
+def test_stale_lock_file_not_permanent(tmp_path):
+    p=tmp_path/"state.json"
+    p.with_name("state.json.lock").write_text("prior crashed worker")
+    d=new_ledger();save_ledger(p,d)
+    assert load_ledger(p)["revision"]==1

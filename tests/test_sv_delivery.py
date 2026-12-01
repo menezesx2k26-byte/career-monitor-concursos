@@ -44,3 +44,11 @@ def test_lost_ack_reconciled():
     assert r["status"]=="UNKNOWN"
     r=deliver(r,lambda x: (_ for _ in ()).throw(AssertionError("duplicate")),lambda x:{"confirmed":True,"message_id":"synthetic"},persist)
     assert r["status"]=="SENT"
+
+def test_confirmed_act_survives_partial_to_healthy():
+    d=new_ledger();a=act()
+    assert decide_actions(run(1,"PARTIAL",[a]),d)==[]
+    assert len(d["pending_events"])==1
+    actions=decide_actions(run(2,"VERIFIED_RECENT",[]),d)
+    assert [x["type"] for x in actions]==["CONTEST_ALERT"]
+    assert decide_actions(run(3,"VERIFIED_RECENT",[]),d)==[]

@@ -16,8 +16,17 @@ def load_ledger(path: Path) -> dict:
 def save_ledger(path: Path, ledger: dict) -> None:
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     lock=path.with_name(path.name+".lock")
-    try: fd=os.open(lock,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    except FileExistsError as exc:raise RuntimeError("ledger locked") from exc
+    fd=os.open(lock,os.O_CREAT|os.O_RDWR,0o600)
+    try:
+        if os.name=="nt":
+            import msvcrt
+            if os.fstat(fd).st_size==0:os.write(fd,b"0")
+            os.lseek(fd,0,os.SEEK_SET);msvcrt.locking(fd,msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd);raise RuntimeError("ledger locked") from exc
     tmp=None
     try:
         current=load_ledger(path)
@@ -30,7 +39,7 @@ def save_ledger(path: Path, ledger: dict) -> None:
         ledger["revision"]=updated["revision"]
     finally:
         if tmp:os.unlink(tmp)
-        os.close(fd);lock.unlink()
+        os.close(fd)  # OS releases the lock on exit/crash; retain inode to prevent lock races.
 
 def migrate_legacy(old: dict, evidence: list[dict]) -> dict:
     d=new_ledger()
@@ -76,8 +85,10 @@ def select_pending(ledger:dict,now:str,budget:int=12)->list[str]:
     historical=[(u,d) for u,d in pending if isinstance(d.get("edition"),int)]
     selected=[]
     if historical:
-        selected.append(min(historical,key=lambda x:(x[1]["edition"],x[1].get("attempts",0),x[0]))[0])
-    rest=sorted(pending,key=lambda x:(x[1].get("edition") is None,x[1].get("edition") or 0,x[1].get("first_seen",""),-x[1].get("attempts",0)),reverse=True)
+        reserve=budget>1 or ledger.get("queue_turn","history")=="history"
+        if budget==1:ledger["queue_turn"]="recent" if reserve else "history"
+        if reserve:selected.append(min(historical,key=lambda x:(x[1]["edition"],x[1].get("attempts",0),x[0]))[0])
+    rest=sorted(pending,key=lambda x:(-x[1].get("attempts",0),x[1].get("edition") is None,x[1].get("edition") or 0,x[1].get("first_seen","")),reverse=True)
     for u,_ in rest:
         if u not in selected:selected.append(u)
         if len(selected)>=budget:break
@@ -90,6 +101,10 @@ def record_attempt(ledger:dict,url:str,result:dict,now:str|None=None)->None:
     d["last_errors"]=list(result.get("errors",[]))
     sha=result.get("sha256")
     if not sha:
+        if d.get("status")=="REVIEWED" and isinstance(d.get("edition"),int):
+            checkpoint=ledger["checkpoints"].get("review")
+            if checkpoint and d["edition"]<=_number(checkpoint):
+                ledger["review_reopened_from"]=min(ledger.get("review_reopened_from",d["edition"]),d["edition"])
         d["status"]="FETCH_FAILED";return
     prior=d.get("sha256")
     d["sha256"]=sha

@@ -50,3 +50,16 @@ def test_same_hash_recheck_preserves_verified_review():
     d=ledger_with(1);u=select_pending(d,NOW)[0];record_attempt(d,u,reviewed(),NOW)
     record_attempt(d,u,{"sha256":"a"*64,"pages_total":2,"pages_extracted":2,"extraction_complete":True},NOW)
     assert d["documents"][u]["status"]=="REVIEWED"
+
+def test_budget_one_alternates_history_and_recent():
+    d=ledger_with(3)
+    a=select_pending(d,NOW,1)[0]
+    record_attempt(d,a,{"errors":["unavailable"]},NOW)
+    b=select_pending(d,NOW,1)[0]
+    assert a!=b and b=="https://www.saovicente.sp.gov.br/2.pdf"
+
+def test_failed_reviewed_recheck_reopens():
+    d=ledger_with(1);u=select_pending(d,NOW)[0];record_attempt(d,u,reviewed(),NOW)
+    d["checkpoints"]["review"]="693"
+    record_attempt(d,u,{"errors":["timeout"]},NOW)
+    assert d["review_reopened_from"]==693

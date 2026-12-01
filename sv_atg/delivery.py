@@ -18,6 +18,14 @@ def decide_actions(run:dict,ledger:dict)->list[dict]:
         item={"key":key,"type":kind,"status":"QUEUED"}
         if act:item["act"]={k:act[k] for k in IDENTITY}
         outbox[key]=item;actions.append(dict(item))
+    pending=ledger.setdefault("pending_events",{})
+    # Capture verified events even during a degraded run. Release only after
+    # an authoritative healthy receipt; a reviewed document may never be read again.
+    for a in run.get("acts",[]):
+        if a.get("verified") is not True or a.get("historical") is not False or a.get("contest")!="02/2026" or a.get("cargo")!="ATG":continue
+        try:key=event_key(a)
+        except ValueError:continue
+        if key not in outbox:pending[key]={k:a[k] for k in IDENTITY}
     if not healthy:
         health["consecutive"]+=1
         if health["consecutive"]>=2 and not health["opened"]:
@@ -27,11 +35,9 @@ def decide_actions(run:dict,ledger:dict)->list[dict]:
     if health["opened"]:
         queue(f"incident:{health['sequence']}:recovery","RECOVERY")
     health["opened"]=False;health["consecutive"]=0
-    for a in run.get("acts",[]):
-        if a.get("verified") is not True or a.get("historical") is not False or a.get("contest")!="02/2026" or a.get("cargo")!="ATG":continue
-        try:key=event_key(a)
-        except ValueError:continue
+    for key,a in list(pending.items()):
         queue(key,"CONTEST_ALERT",a)
+        if key in outbox:pending.pop(key,None)
     return actions
 def deliver(outbox:dict,send,lookup,persist=None)->dict:
     o=dict(outbox)
