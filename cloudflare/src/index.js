@@ -264,6 +264,22 @@ async function githubWatchdog(env, alerts, now) {
 export function classifyCoverage({indexOk}) {
   return indexOk ? "DETECTOR_ONLY" : "DEGRADED";
 }
+export function usableIndex(html) {
+  const text=String(html || "");
+  return text.trim().length > 30 && !/access denied|verify you are human|captcha challenge|just a moment\.\.\./i.test(text);
+}
+export function candidateHrefs(html,base) {
+  const out=new Set();
+  for (const m of String(html).matchAll(/href\s*=\s*["']([^"']+)["']/gi)) {
+    try {
+      const u=new URL(m[1],base);
+      if (u.protocol!=="https:" || u.username || u.password || u.search || u.hash) continue;
+      if (!["www.saovicente.sp.gov.br","saovicente.sp.gov.br","anexos-r2.selecao.net.br","anexos.cdn.selecao.net.br"].includes(u.hostname)) continue;
+      if (/\.pdf(?:\/view)?$/i.test(u.pathname) || /\/transparencia\/bom\/boletim-oficial-do-municipio-edicao-\d+/i.test(u.pathname)) out.add(u.href);
+    } catch {}
+  }
+  return [...out].slice(0,200);
+}
 export function permitsDirectAlert(sourceId) {
   return !sourceId.startsWith("sv_");
 }
@@ -295,6 +311,7 @@ async function run(env) {
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const html = await r.text();
+      if (source.id.startsWith("sv_") && !usableIndex(html)) throw new Error("unusable index");
       const chunks = relevantChunks(source, html, env);
       const entries = [];
       for (const chunk of chunks) {
@@ -330,7 +347,8 @@ async function run(env) {
         last_ok: now,
         url: source.url,
         label: source.label,
-        chunks: chunks.length
+        chunks: chunks.length,
+        ...(source.id.startsWith("sv_") ? {role: "DETECTOR", candidate_urls: candidateHrefs(html,source.url)} : {})
       }));
       sourceResults.push({id: source.id, ok: true});
       console.log(JSON.stringify({event: "check_ok", source: source.id, chunks: chunks.length}));
@@ -386,9 +404,12 @@ export default {
       const cf = await env.WATCH_STATE.get("heartbeat:cloudflare", "json");
       const gh = await env.WATCH_STATE.get("heartbeat:github", "json");
       const wd = await env.WATCH_STATE.get("watchdog:github", "json");
+      const age=Date.now()-Date.parse(cf?.last_success);
+      const fresh=Number.isFinite(age) && age>=0 && age<=40*60000;
+      const coverage=cf?.coverage==="DETECTOR_ONLY" && !fresh ? "STALE" : (cf?.coverage || "UNVERIFIED");
       return Response.json({
-        ok: cf?.coverage === "DETECTOR_ONLY" && Number.isFinite(Date.parse(cf.last_success)) && Date.now() - Date.parse(cf.last_success) >= 0 && Date.now() - Date.parse(cf.last_success) <= 40 * 60000,
-        role: "DETECTOR", coverage: cf?.coverage || "UNVERIFIED", legal_review_verified: false,
+        ok: coverage==="DETECTOR_ONLY" && fresh,
+        role: "DETECTOR", coverage, legal_review_verified: false,
         last_attempt: cf?.last_attempt || null, last_success: cf?.last_success || null,
         service: "concursos-watch-cloudflare",
         last_cloudflare_run: cf?.at || null,
