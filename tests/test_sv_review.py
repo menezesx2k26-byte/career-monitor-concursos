@@ -47,3 +47,9 @@ def test_verified_call_join_general_classification():
     assert not verify_general_call(a,classification,[])["verified"]
     classification["pages"][0]["text"]="86” 12345 OUTRO CANDIDATO 44,00 9,00 7,00 01/01/2000 Não AC"
     assert not verify_general_call(a,classification,[1])["verified"]
+
+def test_attested_pertinent_event_requires_complete_identity():
+    from sv_atg.review import attest_review
+    x=extraction("synthetic")
+    a={"sha256":x["sha256"],"reviewed_pages":[1],"status":"PERTINENT","evidence_ref":"private:synthetic","reviewer":"reviewer","acts":[{"source_hash":x["sha256"],"internal_date":"2026-11-25","legal_effect":"CALL_CONFIRMED","verified":True}]}
+    assert not attest_review(x,a)["review_complete"]

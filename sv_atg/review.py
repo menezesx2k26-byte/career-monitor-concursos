@@ -48,8 +48,10 @@ def attest_review(extraction:dict,attestation:dict)->dict:
     if not extraction.get("extraction_complete") or attestation.get("sha256")!=extraction.get("sha256"):return pending
     if sorted(set(attestation.get("reviewed_pages",[])))!=list(range(1,extraction.get("pages_total",0)+1)):return pending
     if not attestation.get("reviewer") or not attestation.get("evidence_ref"):return pending
+    if not set(extraction.get("visual_review_required",[])).issubset(attestation.get("visual_pages_reviewed",[])):return pending
     status=attestation.get("status");acts=attestation.get("acts",[])
     if status not in ("IRRELEVANT","PERTINENT") or (status=="IRRELEVANT" and acts) or (status=="PERTINENT" and not acts):return pending
-    if any(a.get("verified") is not True or a.get("source_hash")!=extraction["sha256"] or not a.get("internal_date") or not a.get("legal_effect") for a in acts):return pending
+    required=("contest","cargo","type","internal_date","act_id","material_change","legal_effect")
+    if any(a.get("verified") is not True or a.get("source_hash")!=extraction["sha256"] or any(not a.get(k) for k in required) or a.get("contest")!="02/2026" or a.get("cargo")!="ATG" or not isinstance(a.get("historical"),bool) for a in acts):return pending
     return {"status":status,"acts":acts,"review_complete":True,"review_evidence_ref":attestation["evidence_ref"]}
 

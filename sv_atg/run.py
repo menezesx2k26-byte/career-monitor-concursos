@@ -8,6 +8,7 @@ from .ledger import *
 from .pdf import extract_pdf
 from .review import review_document, attest_review
 from .delivery import decide_actions
+from .reconcile import verify_general_call,reconcile_rank
 DEFAULT_SOURCES=[BOM_INDEX,CONTEST,CONTEST+"?b_start:int=20",CALLS,BASE+"/institucional/concursos",IBAM]
 def _iso():
     return datetime.now(timezone.utc).isoformat()
@@ -91,20 +92,42 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
     rechecks=select_rechecks(ledger,now,1) if budget>1 else []
     selected=select_pending(ledger,now,budget-len(rechecks))+rechecks
     receipt["acts"]=[]
+    classification=None
     for u in selected:
         r=capture(u,allow_hint=True)
         if r is None:record_attempt(ledger,u,{"errors":["capture failed"]},now);continue
-        ext=extract_pdf(r.content,r.headers.get("content-type",""),u)
+        resolved=u
+        if ledger["documents"][u].get("document_kind")=="landing":
+            candidates=[d for d in discover_links(r.text,r.url) if d.get("document_kind")=="pdf" and d.get("edition")==ledger["documents"][u].get("edition")]
+            if len(candidates)!=1:
+                record_attempt(ledger,u,{"errors":["landing unresolved: authorized browser/unique official PDF required"]},now)
+                receipt["errors"].append("published landing requires resolution");continue
+            resolved=candidates[0]["url"];r=capture(resolved,allow_hint=True)
+            if r is None:
+                record_attempt(ledger,u,{"errors":["landing PDF fetch failed"]},now);continue
+        ext=extract_pdf(r.content,r.headers.get("content-type",""),resolved)
         rev=review_document(ext,{})
+        general_pages=rec.get("general_classification_pages",[])
+        general_calls=[a for a in rev["acts"] if a.get("type")=="CONVOCACAO" and a.get("modality")=="GERAL"]
+        if general_pages and general_calls:
+            if classification is None:
+                c=capture(CLASSIFICATION,allow_hint=True)
+                if c is not None:classification=extract_pdf(c.content,c.headers.get("content-type",""),CLASSIFICATION)
+            if classification:
+                for act in general_calls:
+                    joined=verify_general_call(act,classification,general_pages)
+                    if joined.get("verified"):
+                        ledger["rank"]=reconcile_rank(ledger.get("rank",{}),{**joined,"evidence_kind":"nominal_join_not_legal_review"})
         if u in attestations:
             attested=attest_review(ext,attestations[u])
             if attested["review_complete"]:rev=attested
-        fresh=capture_meta.get(u,{}).get("fresh",False)
+        fresh=capture_meta.get(resolved,{}).get("fresh",False)
         if not fresh:receipt["errors"].append("PDF bytes cached; not a fresh recheck")
         summary={**ext,**rev,"fresh_capture":fresh};record_attempt(ledger,u,summary,now)
         if fresh:ledger["documents"][u]["discovery_fresh"]=True
         if rev.get("review_complete"):receipt["acts"].extend(rev["acts"])
-        receipt["pdfs"].append({k:summary[k] for k in ("url","sha256","size","pages_total","pages_extracted","extraction_complete","status","review_complete")})
+        receipt["pdfs"].append({**{k:summary[k] for k in ("url","sha256","size","pages_total","pages_extracted","extraction_complete","status","review_complete")},"resolved_url":resolved,"visual_review_required":ext.get("visual_review_required",[])})
+    receipt["rank"]=ledger.get("rank",{})
     receipt["pending"]=sum(d["status"]!="REVIEWED" for d in ledger["documents"].values())
     receipt["checkpoints"]=dict(ledger["checkpoints"])
     # Advancing extraction/publication does not imply sequential legal certification.
@@ -117,7 +140,15 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
             advance_checkpoint(ledger,kind,label)
     receipt["checkpoints"]=dict(ledger["checkpoints"]);receipt["failed_sources"]=failed
     # Policy and evidence committed atomically with state. Shadow mode never sends.
-    healthy=bool(seen) and not failed and not sources and not receipt["errors"] and not receipt["pending"]
+    contract=config.get("coverage_contract") or {}
+    required=set(contract.get("required_sources",[]))
+    variant_required=set(contract.get("required_variant_editions",[]))
+    minimum=contract.get("minimum_publication")
+    published=receipt["checkpoints"].get("publication")
+    contract_ok=bool(required and variant_required and isinstance(minimum,int) and published and ledger["checkpoints"].get("review") and ledger["documents"]) and required.issubset(seen) and variant_required.issubset(config.get("variant_editions",[])) and int(published.split("-")[0])>=minimum
+    receipt["coverage_contract_verified"]=bool(contract_ok)
+    receipt["review_reopened_from"]=ledger.get("review_reopened_from")
+    healthy=bool(contract_ok and seen) and not failed and not sources and not receipt["errors"] and not receipt["pending"] and not ledger.get("review_reopened_from")
     receipt["recent_coverage_verified"]=healthy
     receipt["coverage"]="VERIFIED_RECENT" if healthy else ("PARTIAL" if any(a["ok"] for a in receipt["attempts"]) else "DEGRADED")
     receipt["persistence"]="SAVED";receipt["finished_at"]=_iso()

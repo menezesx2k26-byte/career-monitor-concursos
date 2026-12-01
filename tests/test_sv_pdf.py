@@ -22,3 +22,19 @@ def test_hash_changes():
     a=extract_pdf(b"%PDF-bad","application/pdf","https://example.gov.br/a.pdf")
     b=extract_pdf(b"%PDF-other","application/pdf","https://example.gov.br/a.pdf")
     assert a["sha256"]!=b["sha256"] and not a["extraction_complete"]
+
+def test_mixed_text_and_image_requires_visual_attestation(monkeypatch):
+    import sv_atg.pdf as m
+    from sv_atg.review import attest_review
+    class Page:
+        images=[object()]
+        def extract_text(self):return "text with embedded image"
+    class Reader:
+        def __init__(self,*a):self.pages=[Page()]
+    monkeypatch.setattr(m,"PdfReader",Reader)
+    x=extract_pdf(b"%PDF-fixture","application/pdf","https://example.gov.br/a.pdf")
+    assert x["extraction_complete"] and x["visual_review_required"]==[1]
+    a={"sha256":x["sha256"],"reviewed_pages":[1],"status":"IRRELEVANT","evidence_ref":"private:synthetic","reviewer":"synthetic","acts":[]}
+    assert not attest_review(x,a)["review_complete"]
+    a["visual_pages_reviewed"]=[1]
+    assert attest_review(x,a)["review_complete"]

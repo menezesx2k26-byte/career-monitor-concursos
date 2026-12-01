@@ -14,7 +14,7 @@ def test_no_capture(tmp_path):
 def test_fallback(tmp_path):
     def fail(u):raise TimeoutError()
     r=run_once(config(),tmp_path/"state.json",{"fetch":fail,"fallbacks":[good],"reconcile":reconcile},NOW)
-    assert r["coverage"]=="VERIFIED_RECENT" and any(a["route"]=="fallback-1" and a["ok"] for a in r["attempts"])
+    assert r["coverage"]=="PARTIAL" and any(a["route"]=="fallback-1" and a["ok"] for a in r["attempts"])
 def test_save_failure(tmp_path):
     def save(d):raise OSError()
     r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile,"save":save},NOW)
@@ -33,7 +33,7 @@ def test_http_200_non_pdf_is_pending(tmp_path):
     assert r["coverage"]!="VERIFIED_RECENT" and r["pending"]==1
 def test_fresh_no_news(tmp_path):
     r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile},NOW)
-    assert r["coverage"]=="VERIFIED_RECENT" and r["persistence"]=="SAVED"
+    assert r["coverage"]=="PARTIAL" and r["persistence"]=="SAVED"
 
 def test_waf_html_is_not_fresh_index(tmp_path):
     r=run_once(config(),tmp_path/"state.json",{"fetch":lambda u:response(u,"<title>Access denied</title>"),"reconcile":reconcile},NOW)
@@ -70,3 +70,35 @@ def test_cached_index_retains_discovery_without_fresh_coverage(tmp_path):
     assert u in load_ledger(p)["documents"]
     assert r["checkpoints"]["publication"] is None
     assert any(a.get("cached_hint") for a in r["attempts"])
+
+def test_empty_html_never_certifies_required_sources(tmp_path):
+    r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile},NOW)
+    assert r["coverage"]!="VERIFIED_RECENT"
+
+def test_landing_resolves_official_pdf(tmp_path,monkeypatch):
+    from sv_atg import run as m
+    landing=BOM_INDEX+"/boletim-oficial-do-municipio-edicao-701-extra-16-11-2026"
+    pdf=BOM_INDEX+"/bom-edicao-701-extra-versaoimpressao.pdf"
+    def fetch(url):
+        if url==BOM_INDEX:return response(url,f'<a href="{landing}">BOM</a>')
+        if url==landing:return response(url,f'<a href="{pdf}/view">PDF oficial</a>')
+        return response(url,"<main>official index</main>")
+    monkeypatch.setattr(m,"extract_pdf",lambda body,ctype,url:{"url":url,"sha256":"a"*64,"size":20,"pages_total":1,"pages_extracted":1,"extraction_complete":True,"pages":[{"page":1,"text":"synthetic","status":"TEXT"}],"errors":[]})
+    r=run_once(config(),tmp_path/"state.json",{"fetch":fetch,"reconcile":reconcile},NOW)
+    assert r["pdfs"][0]["resolved_url"]==pdf
+    assert any(a["url"]==pdf for a in r["attempts"])
+
+def test_verified_contract_requires_real_baseline(tmp_path):
+    from sv_atg.ledger import new_ledger,register_document,record_attempt,save_ledger
+    p=tmp_path/"state.json";d=new_ledger()
+    u=BOM_INDEX+"/bom-edicao-706-extra-versaoimpressao.pdf"
+    register_document(d,{"url":u,"edition":706,"variant":"extra","discovery_fresh":True},NOW)
+    record_attempt(d,u,{"sha256":"a"*64,"pages_total":1,"pages_extracted":1,"extraction_complete":True,"review_complete":True,"status":"IRRELEVANT"},NOW)
+    d["checkpoints"]["review"]="706-extra";save_ledger(p,d)
+    cfg=config();cfg["variant_editions"]=[706];cfg["coverage_contract"]={"required_sources":cfg["sources"],"required_variant_editions":[706],"minimum_publication":706}
+    def fetch(url):
+        if url==BOM_INDEX:return response(url,f'<a href="{u}">BOM 706</a>')
+        if url.endswith(".pdf"):return response(url,code=404)
+        return response(url,"<main>official index</main>")
+    r=run_once(cfg,p,{"fetch":fetch,"reconcile":reconcile},NOW)
+    assert r["coverage"]=="VERIFIED_RECENT" and r["coverage_contract_verified"]
