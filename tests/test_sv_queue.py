@@ -40,3 +40,13 @@ def test_partial_never_reviewed():
     d=ledger_with(1);u=select_pending(d,NOW)[0]
     record_attempt(d,u,{"sha256":"a"*64,"pages_total":121,"pages_extracted":120,"extraction_complete":False,"review_complete":True})
     assert d["documents"][u]["status"]!="REVIEWED"
+
+def test_reviewed_document_is_due_for_recheck():
+    from sv_atg.ledger import select_rechecks
+    d=ledger_with(1);u=select_pending(d,NOW)[0];record_attempt(d,u,reviewed(),NOW)
+    assert select_rechecks(d,"2026-12-02T15:01:00+00:00",1)==[u]
+
+def test_same_hash_recheck_preserves_verified_review():
+    d=ledger_with(1);u=select_pending(d,NOW)[0];record_attempt(d,u,reviewed(),NOW)
+    record_attempt(d,u,{"sha256":"a"*64,"pages_total":2,"pages_extracted":2,"extraction_complete":True},NOW)
+    assert d["documents"][u]["status"]=="REVIEWED"

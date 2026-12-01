@@ -20,3 +20,7 @@ def test_stale_writer(tmp_path):
 def test_corruption(tmp_path):
     p=tmp_path/"bad";p.write_text("{")
     with pytest.raises(ValueError):load_ledger(p)
+
+def test_no_unanchored_legal_jump():
+    d=new_ledger();d["documents"]["x"]={"edition":706,"status":"REVIEWED"}
+    assert not advance_checkpoint(d,"review","706")

@@ -46,10 +46,11 @@ def _number(edition):
 def advance_checkpoint(ledger: dict, kind: str, edition: str) -> bool:
     previous=ledger["checkpoints"][kind];target=_number(edition)
     if previous and target<_number(previous):return False
+    if kind=="review" and not previous and ledger.get("review_anchor") is None:return False
     docs=ledger["documents"].values()
     eligible={"publication":{"DISCOVERED","FETCH_FAILED","EXTRACTED","REVIEW_PENDING","REVIEWED"},"extraction":{"EXTRACTED","REVIEW_PENDING","REVIEWED"},"review":{"REVIEWED"}}[kind]
     if kind=="review":
-        start=min(_number(previous)+1,ledger.get("review_reopened_from",_number(previous)+1)) if previous else target
+        start=min(_number(previous)+1,ledger.get("review_reopened_from",_number(previous)+1)) if previous else int(ledger["review_anchor"])
     else:start=target
     for n in range(start,target+1):
         batch=[d for d in docs if d.get("edition")==n]
@@ -81,9 +82,10 @@ def select_pending(ledger:dict,now:str,budget:int=12)->list[str]:
         if len(selected)>=budget:break
     return selected[:budget]
 
-def record_attempt(ledger:dict,url:str,result:dict)->None:
+def record_attempt(ledger:dict,url:str,result:dict,now:str|None=None)->None:
     d=ledger["documents"][url]
     d["attempts"]=d.get("attempts",0)+1
+    if now:d["last_attempt"]=now
     d["last_errors"]=list(result.get("errors",[]))
     sha=result.get("sha256")
     if not sha:
@@ -91,7 +93,11 @@ def record_attempt(ledger:dict,url:str,result:dict)->None:
     prior=d.get("sha256")
     d["sha256"]=sha
     # Store evidence metadata, never raw PDF text in the ledger.
-    d.setdefault("versions",{})[sha]={k:v for k,v in result.items() if k not in ("pages","text")}
+    previous_version=d.setdefault("versions",{}).get(sha,{})
+    # A fresh successful extraction of unchanged bytes does not invalidate reviewed evidence.
+    if previous_version.get("review_complete") is True and result.get("extraction_complete") is True and result.get("review_complete") is not True:
+        result={**result,**{k:v for k,v in previous_version.items() if k in ("review_complete","status","acts","review_evidence_ref")}}
+    d["versions"][sha]={k:v for k,v in result.items() if k not in ("pages","text")}
     complete=(result.get("extraction_complete") is True and result.get("pages_total",0)>0 and result.get("pages_extracted")==result.get("pages_total"))
     reviewed=complete and result.get("review_complete") is True and result.get("status") in ("IRRELEVANT","PERTINENT")
     d["status"]="REVIEWED" if reviewed else ("REVIEW_PENDING" if complete else "FETCH_FAILED")
@@ -99,3 +105,12 @@ def record_attempt(ledger:dict,url:str,result:dict)->None:
         checkpoint=ledger["checkpoints"].get("review")
         if checkpoint and d["edition"]<=_number(checkpoint):
             ledger["review_reopened_from"]=min(ledger.get("review_reopened_from",d["edition"]),d["edition"])
+
+
+def select_rechecks(ledger:dict,now:str,budget:int=1)->list[str]:
+    from datetime import datetime
+    def due(d):
+        last=d.get("last_attempt")
+        return not last or (datetime.fromisoformat(now)-datetime.fromisoformat(last)).total_seconds()>=86400
+    candidates=[(u,d) for u,d in ledger["documents"].items() if d.get("status")=="REVIEWED" and due(d)]
+    return [u for u,d in sorted(candidates,key=lambda x:(x[1].get("last_attempt",""),x[0]))[:max(0,budget)]]
