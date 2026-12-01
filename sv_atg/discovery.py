@@ -37,7 +37,10 @@ def discover_pagination(html,page_url):
     found=set()
     for a in BeautifulSoup(html,"html.parser").select("a[href]"):
         u=urljoin(page_url,a["href"]);p=urlsplit(u);base=urlsplit(page_url)
-        if allowed(u) and p.path==base.path and p.hostname==base.hostname and any(k in parse_qs(p.query) for k in ("b_start:int","b_start","page")):found.add(u)
+        params=parse_qs(p.query)
+        if allowed(u) and p.path==base.path and p.hostname==base.hostname:
+            if any(k in params and params[k]!=["0"] for k in ("b_start:int","b_start","page")):
+                found.add(urlunsplit((p.scheme,p.netloc,p.path,p.query,"")))
     return sorted(found)
 def variant_candidates(base:str,edition:int,known_variants:tuple[str,...]=())->list[str]:
     variants=("", "extra","extra-1","extra-2","extra-3","suplementar",*known_variants)

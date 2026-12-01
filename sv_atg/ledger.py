@@ -63,6 +63,7 @@ def register_document(ledger:dict,document:dict,now:str)->None:
     u=document["url"]
     if u in ledger["documents"]:
         ledger["documents"][u]["last_seen"]=now
+        if document.get("discovery_fresh") is True:ledger["documents"][u]["discovery_fresh"]=True
         return
     ledger["documents"][u]={**document,"status":"DISCOVERED","first_seen":now,"last_seen":now,"versions":{},"attempts":0}
     checkpoint=ledger["checkpoints"].get("review")

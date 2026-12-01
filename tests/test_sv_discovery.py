@@ -25,3 +25,7 @@ def test_701_landing_is_not_silently_lost():
     u=BOM_INDEX+"/boletim-oficial-do-municipio-edicao-701-extra-16-11-2026"
     d=discover_links(f'<a href="{u}">Boletim Oficial do Município - Edição 701 - Extra - 16/11/2026</a>',BOM_INDEX)
     assert len(d)==1 and d[0]["edition"]==701 and d[0]["document_kind"]=="landing"
+
+def test_pagination_fragment_and_zero_are_deduplicated():
+    html='<a href="?b_start:int=20#content">2</a><a href="?b_start:int=20#footer">2</a><a href="?b_start:int=0">1</a>'
+    assert discover_pagination(html,BOM_INDEX)==[BOM_INDEX+"?b_start:int=20"]

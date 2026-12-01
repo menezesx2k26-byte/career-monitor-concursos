@@ -58,3 +58,15 @@ def test_degraded_runs_policy_persisted(tmp_path):
 def test_live_mode_without_provider_is_forbidden(tmp_path):
     r=run_once(config(),tmp_path/"state.json",{"fetch":good,"reconcile":reconcile},NOW,dry_run=False)
     assert r["coverage"]=="DEGRADED" and r["persistence"]!="SAVED"
+
+def test_cached_index_retains_discovery_without_fresh_coverage(tmp_path):
+    from sv_atg.ledger import load_ledger
+    u=BOM_INDEX+"/bom-edicao-707-versaoimpressao.pdf"
+    def fetch(url):
+        return response(url,f'<a href="{u}">BOM 707</a>' if url==BOM_INDEX else "<main>other</main>",age="9000")
+    p=tmp_path/"state.json"
+    r=run_once(config(),p,{"fetch":fetch,"reconcile":reconcile},NOW)
+    assert r["coverage"]!="VERIFIED_RECENT"
+    assert u in load_ledger(p)["documents"]
+    assert r["checkpoints"]["publication"] is None
+    assert any(a.get("cached_hint") for a in r["attempts"])

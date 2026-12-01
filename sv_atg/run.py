@@ -19,9 +19,11 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
     try:ledger=load_ledger(ledger_path)
     except Exception as e:
         receipt.update(persistence="FAILED",finished_at=_iso());receipt["errors"].append("load: "+type(e).__name__);return receipt
-    def capture(url,allow_404=False):
+    capture_meta={}
+    def capture(url,allow_404=False,allow_hint=False):
         if not allowed(url):return None
         routes=[("primary",transports.get("fetch"))]+[(f"fallback-{i+1}",fn) for i,fn in enumerate(transports.get("fallbacks",[]))]
+        hint=None
         for route,fn in routes:
             if not callable(fn):continue
             attempt={"url":url,"route":route,"at":_iso(),"ok":False}
@@ -29,13 +31,22 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
                 res=fn(url);attempt["http"]=res.status_code
                 effective=getattr(res,"url",url)
                 if not allowed(effective):raise ValueError("nonofficial redirect")
-                if int(res.headers.get("age","0") or 0)>300:raise ValueError("stale cache")
+                age=int(res.headers.get("age","0") or 0);attempt["cache_age_seconds"]=age
+                if age>300:
+                    attempt["error"]="stale cache"
+                    if res.status_code==200 and allow_hint:
+                        attempt["cached_hint"]=True;hint=res
+                    receipt["attempts"].append(attempt)
+                    continue
                 if res.status_code==404 and allow_404:
-                    attempt["observed_404"]=True;receipt["attempts"].append(attempt);return res
-                if res.status_code!=200:raise ValueError("HTTP failure")
-                attempt["ok"]=True;receipt["attempts"].append(attempt);return res
+                    attempt["observed_404"]=True;receipt["attempts"].append(attempt);capture_meta[url]={"fresh":True};return res
+                if res.status_code!=200:raise ValueError("HTTP "+str(res.status_code))
+                attempt["ok"]=True;receipt["attempts"].append(attempt);capture_meta[url]={"fresh":True};return res
             except Exception as e:
-                attempt["error"]=type(e).__name__;receipt["attempts"].append(attempt)
+                attempt["error"]=str(e)[:120] or type(e).__name__;receipt["attempts"].append(attempt)
+        if hint is not None:
+            capture_meta[url]={"fresh":False}
+            return hint
         return None
     # Bounded actual index traversal. Unknown pages remain explicit gaps.
     sources=list(dict.fromkeys(config.get("sources",DEFAULT_SOURCES)))
@@ -43,11 +54,15 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
     while sources and len(seen)<cap:
         url=sources.pop(0)
         if url in seen:continue
-        seen.add(url);r=capture(url)
+        seen.add(url);r=capture(url,allow_hint=True)
         if r is None:failed.append(url);continue
         if "html" not in r.headers.get("content-type","").lower() or any(marker in r.text.lower() for marker in ("access denied","verify you are human","just a moment...","captcha challenge")):
             failed.append(url);continue
-        for d in discover_links(r.text,r.url):discovered[d["url"]]=d
+        fresh=capture_meta.get(url,{}).get("fresh",False)
+        if not fresh:failed.append(url)
+        for d in discover_links(r.text,r.url):
+            if d["url"] not in discovered or fresh:
+                discovered[d["url"]]={**d,"discovery_fresh":fresh}
         editions=[d["edition"] for d in discover_links(r.text,r.url) if d.get("edition") is not None]
         if not editions or min(editions)>config.get("min_edition",689):
             for u in discover_pagination(r.text,r.url):
@@ -59,11 +74,11 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
     for n in config.get("variant_editions",[]):
         for u in variant_candidates(BOM_INDEX,n):
             if u in discovered:continue
-            r=capture(u,allow_404=True)
+            r=capture(u,allow_404=True,allow_hint=True)
             if r is None:receipt["errors"].append("variant probe failed");continue
             if r.status_code==404:continue
             d=discover_links(f'<a href="{u}">BOM</a>',BOM_INDEX)
-            if d:register_document(ledger,d[0],now)
+            if d:register_document(ledger,{**d[0],"discovery_fresh":capture_meta.get(u,{}).get("fresh",False)},now)
     try:
         rec=transports["reconcile"]()
         if not isinstance(rec,dict) or rec.get("ok") is not True:raise ValueError("unverified reconciliation")
@@ -77,14 +92,17 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
     selected=select_pending(ledger,now,budget-len(rechecks))+rechecks
     receipt["acts"]=[]
     for u in selected:
-        r=capture(u)
+        r=capture(u,allow_hint=True)
         if r is None:record_attempt(ledger,u,{"errors":["capture failed"]},now);continue
         ext=extract_pdf(r.content,r.headers.get("content-type",""),u)
         rev=review_document(ext,{})
         if u in attestations:
             attested=attest_review(ext,attestations[u])
             if attested["review_complete"]:rev=attested
-        summary={**ext,**rev};record_attempt(ledger,u,summary,now)
+        fresh=capture_meta.get(u,{}).get("fresh",False)
+        if not fresh:receipt["errors"].append("PDF bytes cached; not a fresh recheck")
+        summary={**ext,**rev,"fresh_capture":fresh};record_attempt(ledger,u,summary,now)
+        if fresh:ledger["documents"][u]["discovery_fresh"]=True
         if rev.get("review_complete"):receipt["acts"].extend(rev["acts"])
         receipt["pdfs"].append({k:summary[k] for k in ("url","sha256","size","pages_total","pages_extracted","extraction_complete","status","review_complete")})
     receipt["pending"]=sum(d["status"]!="REVIEWED" for d in ledger["documents"].values())
@@ -95,6 +113,7 @@ def run_once(config:dict,ledger_path:Path,transports:dict,now:str,dry_run:bool=T
         for kind in ("publication","extraction","review"):
             docs=[d for d in ledger["documents"].values() if d.get("edition")==n]
             label=str(n)+(("-"+docs[0]["variant"]) if len(docs)==1 and docs[0].get("variant") else "")
+            if kind=="publication" and not all(d.get("discovery_fresh") is True for d in docs):continue
             advance_checkpoint(ledger,kind,label)
     receipt["checkpoints"]=dict(ledger["checkpoints"]);receipt["failed_sources"]=failed
     # Policy and evidence committed atomically with state. Shadow mode never sends.
