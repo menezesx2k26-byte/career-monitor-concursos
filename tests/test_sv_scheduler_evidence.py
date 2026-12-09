@@ -13,7 +13,7 @@ def valid_slot(h=13):
     receipt=dict(task_id=TASK,scheduled_run_id=sid,scheduled_for=at("50"),chat_ref=chat,trigger="scheduled",run_id=f"shadow-{h}",code_sha=CODE,log_id=f"log-{h}",capture_start=at("51"),capture_end=at("52"),shadow_started_at=at("52"),shadow_finished_at=at("53"),store_revision=h,state_sha256=HASH,dry_run=True,persistence="SAVED",durable_readback=True,coverage="PARTIAL",source_attempts=4,production_sends=0,cost_additional=0)
     scheduler=dict(id=sid,recorded_status="completed",scheduled_for=at("50"),started_at=at("50"),completed_at=at("54"),chat_ref=chat)
     result=dict(run_id=sid,scheduled_for=at("50"),chat_ref=chat,completed_at=at("54"),is_failure_message=False)
-    persisted=dict(task_id=TASK,run_id=receipt["run_id"],code_sha=CODE,log_id=receipt["log_id"],capture_start=receipt["capture_start"],capture_end=receipt["capture_end"],shadow_started_at=receipt["shadow_started_at"],shadow_finished_at=receipt["shadow_finished_at"],store_revision=h,state_sha256=HASH,source_attempts=4,summary_revision=h+10,summary_readback=True,durable_readback=True,restore_verified=True,source_log_verified=True,production_sends=0,cost_additional=0,dry_run=True)
+    persisted=dict(task_id=TASK,run_id=receipt["run_id"],code_sha=CODE,log_id=receipt["log_id"],capture_start=receipt["capture_start"],capture_end=receipt["capture_end"],shadow_started_at=receipt["shadow_started_at"],shadow_finished_at=receipt["shadow_finished_at"],store_revision=h,state_sha256=HASH,source_attempts=4,summary_revision=h+10,summary_readback=True,durable_readback=True,restore_verified=True,source_log_verified=True,production_sends=0,cost_additional=0,dry_run=True,coverage="PARTIAL")
     return deepcopy(dict(receipt=receipt,last_run=scheduler,latest_result=result,persisted=persisted))
 
 def bound(row): return validate_binding(**row)
@@ -89,3 +89,46 @@ def test_missing_or_wrong_shape():
     assert not certify_sequence(None,TASK,CODE)
     assert not certify_sequence([{}]*3,TASK,CODE)
 
+
+def test_existing_chat_reuse_is_valid():
+    rows=[valid_slot(h) for h in (13,14,15)]
+    for row in rows:
+        for key in ("receipt","last_run","latest_result"):
+            row[key]["chat_ref"]={"type":"chatgpt","id":"same-existing-chat"}
+    assert certify_sequence(rows,TASK,CODE)
+
+def test_coverage_must_match_persisted():
+    row=valid_slot()
+    row["persisted"]["coverage"]="DEGRADED"
+    row["receipt"]["coverage"]="VERIFIED_RECENT"
+    assert not bound(row)
+
+def test_missing_persisted_coverage():
+    row=valid_slot()
+    row["persisted"].pop("coverage",None)
+    assert not bound(row)
+
+def test_zulu_scheduler_slot_is_accepted():
+    rows=[valid_slot(h) for h in (13,14,15)]
+    for row in rows:
+        for k in ("receipt","last_run","latest_result"):
+            row[k]["scheduled_for"]=row[k]["scheduled_for"].replace("+00:00","Z")
+    assert certify_sequence(rows,TASK,CODE)
+
+def test_scheduler_may_start_before_nominal_slot():
+    row=valid_slot()
+    row["last_run"]["started_at"]="2026-12-08T13:39:00+00:00"
+    for key,value in {
+        "capture_start":"2026-12-08T13:40:00+00:00",
+        "capture_end":"2026-12-08T13:41:00+00:00",
+        "shadow_started_at":"2026-12-08T13:41:00+00:00",
+        "shadow_finished_at":"2026-12-08T13:42:00+00:00",
+    }.items():
+        row["receipt"][key]=row["persisted"][key]=value
+    row["last_run"]["completed_at"]=row["latest_result"]["completed_at"]="2026-12-08T13:43:00+00:00"
+    assert bound(row)
+
+def test_duplicate_capture_log_rejected():
+    rows=[valid_slot(h) for h in (13,14,15)]
+    rows[1]["receipt"]["log_id"]=rows[1]["persisted"]["log_id"]=rows[0]["receipt"]["log_id"]
+    assert not certify_sequence(rows,TASK,CODE)
