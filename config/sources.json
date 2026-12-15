@@ -60,7 +60,7 @@
         ["02/2026", "02-2026", "concurso 02/2026"],
         ["assistente-técnico de gestão", "assistente tecnico de gestao"]
       ],
-      "document_discovery_groups": [["02/2026", "02-2026", "concurso 02/2026"]],
+      "document_discovery_any": ["convoca"],
       "document_require_groups": [
         ["02/2026", "02-2026", "concurso 02/2026"],
         ["assistente-técnico de gestão", "assistente tecnico de gestao"],

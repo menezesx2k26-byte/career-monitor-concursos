@@ -221,4 +221,8 @@ monitor.notify = augment_notify(_direct_notify)
 monitor.save = save_with_state_integrity
 
 if __name__ == "__main__":
+    if "--sv-atg-shadow" in sys.argv:
+        sys.argv.remove("--sv-atg-shadow")
+        from sv_atg.run import main as sv_main
+        raise SystemExit(sv_main())
     raise SystemExit(monitor.main(sys.argv[1:]))
