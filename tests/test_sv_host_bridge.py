@@ -29,3 +29,15 @@ def test_scheduler_receipts():
     assert not receipt_sequence([rows[0],rows[0],rows[2]],"task","a"*40)
     assert not receipt_sequence([rows[0],{**rows[1],"durable_readback":False},rows[2]],"task","a"*40)
     assert not receipt_sequence([{"recorded_status":"completed"}]*3,"task","a"*40)
+
+
+def test_optional_progress():
+    from sv_atg.ledger import record_attempt, record_review_batch
+    d, h = new_ledger(), "a"*64
+    register_document(d, {"url":"u"}, NOW)
+    record_attempt(d, "u", dict(sha256=h, pages_total=1))
+    record_review_batch(d, "u", h, 1, [dict(page=1, text_review_ref="t")])
+    assert unpack(pack(d)) == d
+    d["documents"]["u"]["versions"][h]["review_progress"]["text_pages"] = [2]
+    with pytest.raises(ValueError):
+        pack(d)

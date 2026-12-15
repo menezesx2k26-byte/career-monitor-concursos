@@ -2,13 +2,17 @@
 import argparse, base64, binascii, gzip, hashlib, io, json, os, re
 from datetime import datetime
 from pathlib import Path
-from .ledger import load_ledger
+from .ledger import load_ledger, review_progress
 MAX_STATE=4*1024*1024
 def canonical(d):
     return json.dumps(d,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
 def validate(d):
     if not isinstance(d,dict) or d.get("schema")!=1 or type(d.get("revision")) is not int or d["revision"]<0 or not isinstance(d.get("documents"),dict) or not isinstance(d.get("outbox"),dict) or set(d.get("checkpoints",{}))!={"publication","extraction","review"}:
         raise ValueError("invalid ledger schema")
+    for url, document in d["documents"].items():
+        for sha, version in document.get("versions", {}).items():
+            if "review_progress" in version:
+                review_progress(d, url, sha)
 def pack(d):
     validate(d)
     raw=canonical(d)

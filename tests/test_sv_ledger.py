@@ -30,3 +30,18 @@ def test_stale_lock_file_not_permanent(tmp_path):
     p.with_name("state.json.lock").write_text("prior crashed worker")
     d=new_ledger();save_ledger(p,d)
     assert load_ledger(p)["revision"]==1
+
+
+def test_atomic_union():
+    d, h = new_ledger(), "a"*64
+    register_document(d, {"url":"u"}, "now")
+    record_attempt(d, "u", dict(sha256=h, pages_total=7))
+    row = dict(page=2, text_review_ref="t")
+    first = record_review_batch(d, "u", h, 7, [row, row])
+    first["evidence"].clear()
+    merged = record_review_batch(d, "u", h, 7, [dict(page=2, visual_review_ref="v")])
+    assert merged["text_pages"] == merged["visual_pages"] == [2]
+    for bad in [[], [dict(page=1)], [row, dict(row, page=8)], [dict(row,page=1), dict(row,text_review_ref="other")]]:
+        with pytest.raises(ValueError):
+            record_review_batch(d, "u", h, 7, bad)
+        assert review_progress(d, "u", h) == merged

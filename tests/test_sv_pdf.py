@@ -38,3 +38,20 @@ def test_mixed_text_and_image_requires_visual_attestation(monkeypatch):
     assert not attest_review(x,a)["review_complete"]
     a["visual_pages_reviewed"]=[1]
     assert attest_review(x,a)["review_complete"]
+
+
+def test_repeated_header_secondary_act_and_image_error(monkeypatch):
+    from types import SimpleNamespace as NS
+    header = NS(data=b"header")
+    class Broken:
+        def extract_text(self): return "body"
+        @property
+        def images(self): raise ValueError()
+    pages = [NS(images=images, extract_text=lambda: "body")
+             for images in ([header], [header, NS(data=b"PORTARIA")])]
+    monkeypatch.setattr("sv_atg.pdf.PdfReader", lambda _: NS(pages=pages+[Broken()]))
+    x = extract_pdf(b"%PDF-fixture", "application/pdf", "url")
+    assert x["visual_review_required"] == [1, 2, 3]
+    a, b, c = x["page_visual_observations"]
+    assert a["image_digests"] == b["image_digests"][:1] and len(b["image_digests"]) == 2
+    assert c["image_error"] and c["text_chars"] == 4
